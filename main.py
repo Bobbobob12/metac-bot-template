@@ -744,9 +744,41 @@ if __name__ == "__main__":
     # Configure the bot. The `llms=` block below is commented out to use
     # whichever default models forecasting-tools picks based on your env vars;
     # uncomment and edit to pin specific models.
+    # ---- Model setup -----------------------------------------------------------
+    # USE_FREE_MODELS = True runs on OpenRouter's free models. A $0 OpenRouter
+    # account gets only ~50 free requests per day, so free mode makes 3 forecasts
+    # per question (instead of 5) and skips the LLM "research" step: free models
+    # can't search the web, and would invent news instead.
+    # When you have Metaculus LLM credits or paid OpenRouter credit, set
+    # USE_FREE_MODELS = False and pick a strong model in PAID_MODEL.
+    USE_FREE_MODELS = True
+    FREE_MODEL = "openrouter/nvidia/nemotron-3.5-super-vl:free"
+    PAID_MODEL = "openrouter/openai/gpt-4o"
+
+    if USE_FREE_MODELS:
+        free_llm = GeneralLlm(
+            model=FREE_MODEL, temperature=0.3, timeout=180, allowed_tries=3
+        )
+        llm_config: dict[str, str | GeneralLlm | None] = {
+            "default": free_llm,
+            "summarizer": free_llm,
+            "researcher": "no_research",
+            "parser": free_llm,
+        }
+        forecasts_per_question = 3
+    else:
+        llm_config = {
+            "default": GeneralLlm(
+                model=PAID_MODEL, temperature=0.3, timeout=120, allowed_tries=2
+            ),
+        }
+        forecasts_per_question = 5
+
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=5,
+        predictions_per_research_report=forecasts_per_question,
+        llms=llm_config,
+        enable_summarize_research=not USE_FREE_MODELS,
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
@@ -764,6 +796,10 @@ if __name__ == "__main__":
         #     "parser": "openai/gpt-4o-mini",
         # },
     )
+
+    if USE_FREE_MODELS:
+        # Parse each answer once instead of twice to save free requests.
+        template_bot._structure_output_validation_samples = 1
 
     # Per-mode tournament URL shown in the summary banner footer. These
     # piggyback on the forecasting_tools SDK constants and need updating
