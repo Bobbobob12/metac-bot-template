@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+import math
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -44,6 +45,17 @@ from integrations.keenable_searcher import KeenableSearcher
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
+
+
+def geometric_mean_of_odds(probabilities: list[float]) -> float:
+    """Average forecasts in log-odds space (geometric mean of odds).
+
+    Uses every sample instead of only the middle one, and is the simple
+    aggregator that performs best in forecasting research.
+    """
+    clipped = [min(0.99, max(0.01, p)) for p in probabilities]
+    mean_log_odds = sum(math.log(p / (1 - p)) for p in clipped) / len(clipped)
+    return 1 / (1 + math.exp(-mean_log_odds))
 
 
 class FallTemplateBot2026(ForecastBot):
@@ -126,6 +138,24 @@ class FallTemplateBot2026(ForecastBot):
     )
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
     _structure_output_validation_samples = 2
+
+    ##################################### AGGREGATION #####################################
+
+    async def _aggregate_predictions(
+        self,
+        predictions: list[PredictionTypes],
+        question: MetaculusQuestion,
+    ) -> PredictionTypes:
+        # Binary questions: geometric mean of odds instead of the template's median.
+        if isinstance(question, BinaryQuestion):
+            probabilities = [p for p in predictions if isinstance(p, float)]
+            if probabilities and len(probabilities) == len(predictions):
+                aggregate = geometric_mean_of_odds(probabilities)
+                logger.info(
+                    f"Aggregated {probabilities} -> {aggregate:.3f} (geometric mean of odds)"
+                )
+                return aggregate
+        return await super()._aggregate_predictions(predictions, question)
 
     ##################################### RESEARCH #####################################
 
@@ -221,8 +251,12 @@ class FallTemplateBot2026(ForecastBot):
             Before answering you write:
             (a) The time left until the outcome to the question is known.
             (b) The status quo outcome if nothing changed.
-            (c) A brief description of a scenario that results in a No outcome.
-            (d) A brief description of a scenario that results in a Yes outcome.
+            (c) The outside view: the base rate for events of this kind, i.e. how often comparable situations resolved Yes over a similar time window. Name the reference class you used.
+            (d) The inside view: the specific evidence in the research that should move you up or down from that base rate, and roughly how much.
+            (e) A brief description of a scenario that results in a No outcome.
+            (f) A brief description of a scenario that results in a Yes outcome.
+
+            You start from the outside view and adjust it with the inside view. Do not retreat to 50% just because you feel uncertain: if the base rate and the evidence point clearly one way, give a correspondingly confident probability.
 
             You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.
             {self._get_conditional_disclaimer_if_necessary(question)}
